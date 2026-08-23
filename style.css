@@ -496,6 +496,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--blue); box-shado
 .delta-negative { color: var(--red); font-weight: 850; }
 .prompt-area { margin-top: 30px; }
 .prompt-area .card-heading > p { max-width: 470px; }
+.prompt-context-copy span { display: block; }
+.prompt-context-copy span + span { margin-top: 4px; }
 .prompt-set-guide { display: flex; flex-wrap: wrap; gap: 7px; margin-top: -5px; }
 .prompt-set-guide span { padding: 6px 10px; border-radius: 999px; color: var(--blue-dark); background: var(--blue-soft); font-size: 11px; font-weight: 750; }
 .prompt-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-top: 16px; }

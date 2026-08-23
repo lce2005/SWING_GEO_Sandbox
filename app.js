@@ -342,7 +342,7 @@ function buildImprovements(contentResult) {
     .map(([key, score]) => ({ key, score, ...messages[key] }));
 
   const incomplete = ordered.filter((item) => item.score < 2);
-  return incomplete.length ? incomplete : [{ title: "실제 AI에서 검증하기", description: "정보 구조가 충실합니다. AI 답변 검증에서 제품 선택과 근거 활용 여부를 확인하세요." }];
+  return incomplete.length ? incomplete : [{ title: "A/B 테스트로 확인하기", description: "정보 구조가 충실합니다. A/B 테스트에서 제품 선택과 근거 활용 여부를 확인하세요." }];
 }
 
 function renderContentCriteria(contentResult) {
