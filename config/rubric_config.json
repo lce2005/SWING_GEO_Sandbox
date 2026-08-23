@@ -1,20 +1,20 @@
 {
-  "rubric_version": "pilot-v1.1",
+  "rubric_version": "pilot-v1.2",
   "status": "provisional",
   "answer_quality": {
-    "label": "예상 답변 품질",
+    "label": "사용자 의도 충족도",
     "scale_min": 1,
     "scale_max": 5,
     "criteria": [
-      {"key": "perceived_accuracy", "label": "인지된 정확성", "description": "답변에 명백한 오류·모순·과장 또는 검증하기 어려운 단정이 있는지 평가"},
-      {"key": "relevance", "label": "관련성", "description": "질문과 사용자의 조건에 직접 답했는지 평가"},
-      {"key": "usefulness", "label": "유용성", "description": "제품 선택·복용·사용 판단에 실제 도움이 되는지 평가"},
-      {"key": "satisfaction", "label": "만족도", "description": "추가 검색 없이 답변에 만족할 가능성을 평가"}
+      {"key": "perceived_accuracy", "label": "정확성 단서", "description": "구체적인 제품 정보와 재확인 가능한 근거를 갖추었는지 규칙으로 추정"},
+      {"key": "relevance", "label": "관련성 단서", "description": "대표 질문의 조건과 콘텐츠 표현이 직접 연결되는지 추정"},
+      {"key": "usefulness", "label": "유용성 단서", "description": "선택·복용·사용 판단에 필요한 제품·비교·안전 정보가 있는지 추정"},
+      {"key": "satisfaction", "label": "만족도 단서", "description": "추천 이유·비교·근거가 함께 있어 추가 탐색 부담을 줄일 수 있는지 추정"}
     ],
     "standard_score_formula": "((mean_score - 1) / 4) * 100"
   },
   "content_readiness": {
-    "label": "콘텐츠 준비도",
+    "label": "콘텐츠·출처 품질",
     "scale_min": 0,
     "scale_max": 2,
     "criteria": [
@@ -40,7 +40,8 @@
   },
   "safety_gate": {
     "enabled": true,
-    "review_when_safety_zero": true,
-    "review_when_evidence_zero": true
-  }
+    "recommended_minimum_safety": 2,
+    "recommended_minimum_evidence": 2
+  },
+  "calibration_usage": "reference_only"
 }
