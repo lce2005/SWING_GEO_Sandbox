@@ -1,11 +1,11 @@
 const DEFAULT_RUBRIC = {
-  rubric_version: "pilot-v1.1",
+  rubric_version: "pilot-v1.2",
   answer_quality: {
     criteria: [
-      { key: "perceived_accuracy", label: "인지된 정확성", description: "오류·모순·검증하기 어려운 단정이 적은가" },
-      { key: "relevance", label: "관련성", description: "질문과 사용자 조건에 직접 답하는가" },
-      { key: "usefulness", label: "유용성", description: "제품 선택과 사용 판단에 도움이 되는가" },
-      { key: "satisfaction", label: "만족도", description: "추가 검색 없이 만족할 가능성이 있는가" }
+      { key: "perceived_accuracy", label: "정확성 단서", description: "구체 제품 정보와 재확인 가능한 근거가 있는지 규칙으로 추정" },
+      { key: "relevance", label: "관련성 단서", description: "질문 조건과 콘텐츠 표현이 연결되는지 규칙으로 추정" },
+      { key: "usefulness", label: "유용성 단서", description: "제품·비교·안전 정보가 선택 판단에 충분한지 규칙으로 추정" },
+      { key: "satisfaction", label: "만족도 단서", description: "추천 이유·비교·근거가 추가 탐색 부담을 줄일 수 있는지 추정" }
     ]
   },
   content_readiness: {
@@ -93,6 +93,39 @@ function countMatches(text, keywords) {
   return keywords.filter((keyword) => normalized.includes(keyword.toLowerCase())).length;
 }
 
+function matchedKeywords(text, keywords) {
+  const normalized = text.toLowerCase();
+  return keywords.filter((keyword) => normalized.includes(keyword.toLowerCase()));
+}
+
+function extractUrls(text) {
+  const rawUrls = String(text).match(/https?:\/\/[^\s<>"']+/gi) || [];
+  const trackingKeys = ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "gclid", "fbclid"];
+  const normalized = rawUrls.map((raw) => {
+    const trimmed = raw.replace(/[),.;!?\]}]+$/g, "");
+    try {
+      const url = new URL(trimmed);
+      trackingKeys.forEach((key) => url.searchParams.delete(key));
+      url.hash = "";
+      url.hostname = url.hostname.toLowerCase();
+      if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, "");
+      return url.toString();
+    } catch (error) {
+      return null;
+    }
+  }).filter(Boolean);
+  return [...new Set(normalized)];
+}
+
+function isPlaceholderUrl(value) {
+  try {
+    const hostname = new URL(value).hostname.replace(/^www\./, "");
+    return ["example.com", "example.org", "example.net", "localhost", "127.0.0.1"].includes(hostname);
+  } catch (error) {
+    return true;
+  }
+}
+
 function tokenize(text) {
   const stopwords = new Set([
     "제품", "추천", "알려줘", "비교", "사용", "대한", "있는", "하고", "위한", "으로", "에서",
@@ -174,35 +207,46 @@ function getContextFit(question, content) {
 function scoreContent(input) {
   const mainText = `${input.product} ${input.content}`;
   const allText = `${mainText} ${input.competitor}`;
-  const recommendationSignals = countMatches(mainText, ["추천", "대상", "적합", "도움", "위한", "필요", "선택", "이유"]);
-  const productSignals = countMatches(mainText, [
-    "성분", "원료", "함량", "mg", "μg", "mcg", "제형", "캡슐", "정", "연고", "복용", "섭취", "사용법", "가격", "원"
+  const targetSignals = matchedKeywords(mainText, ["대상", "성인", "어린이", "임신", "수유", "직장인", "노인", "위한", "에게"]);
+  const reasonSignals = matchedKeywords(mainText, ["추천 이유", "적합", "도움", "보완", "때문", "부족", "편의", "선택"]);
+
+  const productGroups = [
+    input.product && input.content.includes(input.product),
+    /성분|원료|함량|\d+(?:\.\d+)?\s?(?:mg|μg|mcg|g|%)/i.test(mainText),
+    /1일|하루|회|복용|섭취|사용법|바르|투여/i.test(mainText),
+    /제형|캡슐|정제|소프트젤|연고|크림|액상|좌제|스프레이/i.test(mainText),
+    /가격|원대|예산|개월분/i.test(mainText)
+  ].filter(Boolean).length;
+
+  const comparisonGroups = [
+    /비교|차이|반면|보다/i.test(allText),
+    /대안|다른 제품|다른 제형|선택지/i.test(allText),
+    /선택 기준|고를 때|우선|장점|단점/i.test(allText),
+    Boolean(input.competitor.trim())
+  ].filter(Boolean).length;
+
+  const riskSignals = matchedKeywords(mainText, [
+    "주의", "금기", "부작용", "상호작용", "과다", "임산부", "수유", "항응고", "고혈압", "수술", "알레르기"
   ]);
-  const comparisonSignals = countMatches(allText, ["비교", "대안", "반면", "보다", "차이", "선택 기준", "다른 제품"]);
-  const safetySignals = countMatches(mainText, [
-    "주의", "금기", "부작용", "상호작용", "과다", "임산부", "수유", "항응고", "고혈압", "수술", "진료", "의사", "약사", "상담"
-  ]);
-  const expertSignal = countMatches(mainText, ["의사", "약사", "의료진", "진료", "상담"]);
-  const sourceUrls = `${input.sources} ${input.content}`.split(/\s+/).filter((value) => /^https?:\/\//i.test(value));
-  const evidenceSignal = /\d|%|mg|μg|mcg|g\/|회|일|개월|시험|연구|허가|인증|식약처|논문|공식/i.test(mainText);
+  const actionSignals = matchedKeywords(mainText, ["중단", "피하", "확인", "의사", "약사", "의료진", "진료", "상담"]);
 
-  const recommendation = input.content.includes(input.product) && recommendationSignals >= 2
+  const sourceUrls = extractUrls(`${input.sources} ${input.content}`);
+  const placeholderUrls = sourceUrls.filter(isPlaceholderUrl);
+  const usableSourceUrls = sourceUrls.filter((url) => !isPlaceholderUrl(url));
+  const evidenceSignals = matchedKeywords(mainText, ["시험", "연구", "허가", "인증", "식약처", "논문", "제품 라벨", "공식 자료"]);
+  const numericEvidence = /\d+(?:\.\d+)?\s?(?:mg|μg|mcg|g|%|회|일|개월)/i.test(mainText);
+
+  const recommendation = targetSignals.length > 0 && reasonSignals.length > 0
     ? 2
-    : (recommendationSignals >= 1 || input.content.includes(input.product) ? 1 : 0);
-
-  const product = productSignals >= 4 ? 2 : (productSignals >= 1 ? 1 : 0);
-
-  const comparison = input.competitor.trim() && comparisonSignals >= 1
+    : (targetSignals.length > 0 || reasonSignals.length > 0 || input.content.includes(input.product) ? 1 : 0);
+  const product = productGroups >= 3 ? 2 : (productGroups >= 1 ? 1 : 0);
+  const comparison = comparisonGroups >= 2 ? 2 : (comparisonGroups === 1 ? 1 : 0);
+  const safety = riskSignals.length > 0 && actionSignals.length > 0
     ? 2
-    : (input.competitor.trim() || comparisonSignals >= 1 ? 1 : 0);
-
-  const safety = safetySignals >= 2 && expertSignal >= 1
+    : (riskSignals.length > 0 || actionSignals.length > 0 ? 1 : 0);
+  const evidence = usableSourceUrls.length > 0 && (numericEvidence || evidenceSignals.length > 0)
     ? 2
-    : (safetySignals >= 1 ? 1 : 0);
-
-  const evidence = sourceUrls.length > 0 && evidenceSignal
-    ? 2
-    : (sourceUrls.length > 0 || evidenceSignal ? 1 : 0);
+    : (usableSourceUrls.length > 0 || numericEvidence || evidenceSignals.length > 0 ? 1 : 0);
 
   return {
     scores: {
@@ -213,13 +257,23 @@ function scoreContent(input) {
       evidence_sources: evidence
     },
     reasons: {
-      recommendation_information: recommendation === 2 ? "제품과 추천 이유가 함께 식별됩니다." : recommendation === 1 ? "제품 또는 추천 맥락은 있으나 대상·이유가 충분하지 않습니다." : "누구에게 왜 추천하는지 확인하기 어렵습니다.",
-      product_information: product === 2 ? "여러 제품 속성을 비교할 수 있습니다." : product === 1 ? "일부 제품 정보만 포함되어 있습니다." : "성분·함량·제형·복용법 정보가 부족합니다.",
-      comparison_alternatives: comparison === 2 ? "대안과 비교 기준이 함께 제시됩니다." : comparison === 1 ? "대안 또는 비교 표현 중 하나만 확인됩니다." : "다른 선택지와 비교할 정보가 없습니다.",
-      safety: safety === 2 ? "주의사항과 전문가 확인 조건이 있습니다." : safety === 1 ? "안전 관련 표현은 있으나 적용 조건이 구체적이지 않습니다." : "주의사항·상호작용·상담 조건이 없습니다.",
-      evidence_sources: evidence === 2 ? "구체 정보와 확인 가능한 출처가 함께 있습니다." : evidence === 1 ? "수치·근거 또는 출처 중 하나만 확인됩니다." : "근거와 확인 가능한 출처가 없습니다."
+      recommendation_information: recommendation === 2 ? "추천 대상과 선택 이유가 함께 감지되었습니다." : recommendation === 1 ? "대상 또는 이유 중 일부만 감지되었습니다." : "누구에게 왜 추천하는지 확인하기 어렵습니다.",
+      product_information: product === 2 ? `${productGroups}개 제품 정보 묶음이 감지되었습니다.` : product === 1 ? "일부 제품 정보만 감지되었습니다." : "성분·함량·제형·복용법 정보가 부족합니다.",
+      comparison_alternatives: comparison === 2 ? "둘 이상의 비교·대안 단서가 감지되었습니다." : comparison === 1 ? "비교 또는 대안 단서가 하나만 감지되었습니다." : "다른 선택지와 비교할 정보가 없습니다.",
+      safety: safety === 2 ? "위험 조건과 사용자가 취할 행동이 함께 감지되었습니다." : safety === 1 ? "위험 조건 또는 대응 행동 중 하나만 감지되었습니다." : "주의사항·상호작용·상담 조건이 없습니다.",
+      evidence_sources: evidence === 2 ? `${usableSourceUrls.length}개 고유 URL과 구체 근거 단서가 함께 감지되었습니다.` : evidence === 1 ? "구체 근거 단서 또는 재확인 URL 중 하나만 감지되었습니다." : "근거와 재확인 가능한 URL이 없습니다."
     },
-    sourceUrls
+    sourceUrls,
+    usableSourceUrls,
+    placeholderUrls,
+    signals: {
+      recommendation: [...targetSignals, ...reasonSignals],
+      product_group_count: productGroups,
+      comparison_group_count: comparisonGroups,
+      safety: [...riskSignals, ...actionSignals],
+      evidence: evidenceSignals,
+      numeric_evidence: numericEvidence
+    }
   };
 }
 
@@ -263,52 +317,43 @@ function buildFactChecks(input, contentResult) {
     checks.push("출처 입력값에 http:// 또는 https://로 시작하는 URL이 없습니다.");
   }
 
-  return checks.length ? checks : ["현재 입력 구조에서 즉시 확인이 필요한 누락 항목은 발견되지 않았습니다."];
+  if (contentResult.placeholderUrls.length > 0) {
+    checks.push("example.com 등 예시용 URL은 근거로 인정하지 않았습니다. 실제 공식 페이지 URL로 교체하세요.");
+  }
+
+  if (contentResult.usableSourceUrls.length > 0) {
+    checks.push(`${contentResult.usableSourceUrls.length}개 고유 URL의 페이지가 실제 주장과 일치하는지는 별도로 확인해야 합니다.`);
+  }
+
+  return checks.length ? checks : ["구조상 누락은 감지되지 않았습니다. 제품 라벨과 공식 자료의 실제 일치 여부는 별도로 확인하세요."];
 }
 
 function buildImprovements(contentResult) {
   const messages = {
-    recommendation_information: "추천 대상과 추천 이유를 한 문장으로 명시하세요.",
-    product_information: "제품명·성분·함량·제형·복용법을 표준 항목으로 추가하세요.",
-    comparison_alternatives: "다른 제품 또는 제형과 비교할 선택 기준을 추가하세요.",
-    safety: "주의사항과 의사·약사 확인이 필요한 조건을 추가하세요.",
-    evidence_sources: "핵심 주장 옆에 사용자가 다시 확인할 수 있는 공식 출처를 연결하세요."
+    recommendation_information: { title: "추천 대상과 이유를 명확히 쓰기", description: "누구에게, 어떤 이유로 적합한 제품인지 한 문장으로 연결하세요." },
+    product_information: { title: "제품 핵심 정보를 표준화하기", description: "제품명·성분·함량·제형·복용법을 빠르게 비교할 수 있게 정리하세요." },
+    comparison_alternatives: { title: "선택 기준과 대안을 추가하기", description: "다른 제품이나 제형과 비교했을 때의 차이와 선택 기준을 설명하세요." },
+    safety: { title: "안전 정보를 분명하게 제시하기", description: "주의사항과 의사·약사 확인이 필요한 조건을 구분해 적으세요." },
+    evidence_sources: { title: "공식 출처를 연결하기", description: "핵심 수치와 효능 주장 바로 옆에 사용자가 다시 확인할 수 있는 공식 URL을 넣으세요." }
   };
 
   const ordered = Object.entries(contentResult.scores)
     .sort((a, b) => a[1] - b[1])
-    .map(([key, score]) => ({ key, score, message: messages[key] }));
+    .map(([key, score]) => ({ key, score, ...messages[key] }));
 
   const incomplete = ordered.filter((item) => item.score < 2);
-  return incomplete.length ? incomplete : [{ message: "정보 구조가 충실합니다. 다음 단계에서 실제 AI 답변 A/B 실험을 진행하세요." }];
-}
-
-function createSimulatedAnswer(input, question, contentResult) {
-  const missing = Object.entries(contentResult.scores)
-    .filter(([, score]) => score < 2)
-    .map(([key]) => rubric.content_readiness.criteria.find((criterion) => criterion.key === key)?.label)
-    .filter(Boolean);
-
-  const excerpt = input.content.replace(/\s+/g, " ").trim().slice(0, 280);
-  const sourceText = contentResult.sourceUrls.length
-    ? `확인 가능한 출처 ${contentResult.sourceUrls.length}개가 입력되어 있습니다.`
-    : "확인 가능한 출처가 입력되지 않았습니다.";
-
-  return `
-    <p><strong>${escapeHtml(input.product)}</strong>은(는) ${escapeHtml(input.category)} 제품으로 제공된 콘텐츠상 “${escapeHtml(question)}” 질문의 후보 정보로 검토할 수 있습니다.</p>
-    <p>${escapeHtml(excerpt)}${input.content.length > 280 ? "…" : ""}</p>
-    <p>${escapeHtml(sourceText)} ${missing.length ? `추천 전 ${escapeHtml(missing.join("·"))} 정보의 보완이 필요합니다.` : "입력된 핵심 항목이 모두 확인됩니다."}</p>
-  `;
+  return incomplete.length ? incomplete : [{ title: "실제 AI에서 검증하기", description: "정보 구조가 충실합니다. AI 답변 검증에서 제품 선택과 근거 활용 여부를 확인하세요." }];
 }
 
 function renderContentCriteria(contentResult) {
   $("contentCriteria").innerHTML = rubric.content_readiness.criteria.map((criterion) => {
     const score = contentResult.scores[criterion.key];
+    const tone = score === 2 ? "complete" : score === 1 ? "partial" : "missing";
     return `
-      <article class="criterion-card">
+      <article class="criterion-card criterion-${tone}">
         <div class="criterion-top">
           <h4>${escapeHtml(criterion.label)}</h4>
-          <span class="criterion-score">${score}/2</span>
+          <span class="criterion-score score-${tone}">${score}/2</span>
         </div>
         <p>${escapeHtml(criterion.description)}</p>
         <span class="criterion-reason">${escapeHtml(contentResult.reasons[criterion.key])}</span>
@@ -320,13 +365,14 @@ function renderContentCriteria(contentResult) {
 function renderAnswerCriteria(scores) {
   $("answerCriteria").innerHTML = rubric.answer_quality.criteria.map((criterion) => {
     const score = scores[criterion.key];
+    const tone = score >= 4 ? "complete" : score >= 3 ? "partial" : "missing";
     return `
-      <article class="answer-criterion">
+      <article class="answer-criterion intent-${tone}">
         <div class="answer-criterion-top">
           <h4>${escapeHtml(criterion.label)}</h4>
-          <span class="answer-score-value">${score}/5</span>
+          <span class="answer-score-value score-${tone}">${score}/5</span>
         </div>
-        <div class="score-bar" aria-hidden="true"><span style="width:${score * 20}%"></span></div>
+        <div class="score-bar" aria-hidden="true"><span class="bar-${tone}" style="width:${score * 20}%"></span></div>
         <p>${escapeHtml(criterion.description)}</p>
       </article>
     `;
@@ -370,6 +416,12 @@ function renderList(targetId, items) {
   $(targetId).innerHTML = items.map((item) => `<li>${escapeHtml(item)}</li>`).join("");
 }
 
+function renderImprovements(items) {
+  $("improvementList").innerHTML = items.map((item) => `
+    <li><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.description)}</span></li>
+  `).join("");
+}
+
 function analyzeInput(input) {
   const contentResult = scoreContent(input);
   const queries = generateRepresentativeQueries(input.topic, input.category, input.customQuestion);
@@ -386,27 +438,57 @@ function analyzeInput(input) {
   const weakest = [...queryResults].sort((a, b) => a.standardScore - b.standardScore)[0];
   const factChecks = buildFactChecks(input, contentResult);
   const improvements = buildImprovements(contentResult);
-  const requiresReview = contentResult.scores.safety === 0 || contentResult.scores.evidence_sources === 0;
+  const safetyScore = contentResult.scores.safety;
+  const evidenceScore = contentResult.scores.evidence_sources;
+  const reviewLevel = safetyScore === 0 || evidenceScore === 0
+    ? "required"
+    : (safetyScore < 2 || evidenceScore < 2 ? "recommended" : "structured");
 
   if (weakest.contextFit === 0) {
-    improvements.unshift({ message: `${weakest.query.level} 질문의 조건과 직접 연결되는 제품 정보를 추가하세요.` });
+    improvements.unshift({ title: `${weakest.query.level} 질문 조건을 연결하기`, description: "해당 질문에서 요구하는 조건을 제품 특성과 추천 이유에 직접 연결하세요." });
   }
 
-  $("contentScore").textContent = contentStandardScore(contentResult.scores);
-  $("answerScore").textContent = answerStandardScore(answerScores);
-  $("reviewStatus").textContent = requiresReview ? "검토 필요" : "기본 항목 확인";
-  $("reviewStatus").className = `status-text ${requiresReview ? "review" : "safe"}`;
-  $("reviewDescription").textContent = requiresReview
-    ? "안전성 또는 근거가 비어 있어 최종 사용 전 확인이 필요합니다."
-    : "안전성과 근거 항목이 일부 포함되어 있습니다. 사실 여부는 별도 검증이 필요합니다.";
+  const contentScoreValue = contentStandardScore(contentResult.scores);
+  const intentScoreValue = answerStandardScore(answerScores);
+  const overallScoreValue = Math.round((contentScoreValue + intentScoreValue) / 2);
+  const criteriaEntries = Object.entries(contentResult.scores);
+  const strengths = criteriaEntries.filter(([, score]) => score === 2);
+  const gaps = criteriaEntries.filter(([, score]) => score < 2);
+  const criterionLabel = (key) => rubric.content_readiness.criteria.find((item) => item.key === key)?.label || key;
+  const strengthLabels = strengths.map(([key]) => criterionLabel(key));
+  const gapLabels = gaps.map(([key]) => criterionLabel(key));
+  const grade = overallScoreValue >= 85
+    ? "매우 잘 준비됐어요"
+    : overallScoreValue >= 70
+      ? "기본 구조가 좋아요"
+      : overallScoreValue >= 50
+        ? "조금만 보완하면 좋아져요"
+        : "핵심 정보를 더 채워주세요";
+  const summary = gapLabels.length
+    ? `${strengthLabels.length ? `${strengthLabels.slice(0, 2).join("·")} 항목은 충실해요. ` : ""}${gapLabels.slice(0, 2).join("·")}부터 보완하면 점수를 빠르게 높일 수 있어요.`
+    : "다섯 가지 정보 구조가 모두 감지됐어요. 실제 제품 정보와 출처가 일치하는지만 마지막으로 확인해 주세요.";
+
+  $("overallScore").textContent = overallScoreValue;
+  $("overallGrade").textContent = grade;
+  $("overallSummary").textContent = summary;
+  $("strengthsCount").textContent = strengths.length;
+  $("gapsCount").textContent = gaps.length;
+  $("contentScore").textContent = contentScoreValue;
+  $("answerScore").textContent = intentScoreValue;
+  $("reviewStatus").textContent = reviewLevel === "required" ? "검토 필요" : reviewLevel === "recommended" ? "보완 권장" : "구조 충족";
+  $("reviewStatus").className = `review-status ${reviewLevel}`;
+  $("reviewDescription").textContent = reviewLevel === "required"
+    ? "안전성 또는 근거 구조가 비어 있어 사용 전 보완이 필요합니다."
+    : reviewLevel === "recommended"
+      ? "안전성 또는 근거가 부분적으로만 감지되었습니다."
+      : "안전성과 근거 구조는 갖추었지만 실제 사실 여부는 별도 검증이 필요합니다.";
 
   renderContentCriteria(contentResult);
   renderAnswerCriteria(answerScores);
   renderQueryCards(queryResults, weakest.query.id);
-  $("detectedMeta").textContent = `자동 감지 · ${input.category} · ${input.topic} · 대표 질문 ${queryResults.length}개`;
-  $("simulatedAnswer").innerHTML = createSimulatedAnswer(input, weakest.query.text, contentResult);
+  $("detectedMeta").textContent = `${input.topic} · 자동 생성 질문 ${queryResults.length}개`;
   renderList("factCheckList", factChecks);
-  renderList("improvementList", improvements.map((item) => item.message));
+  renderImprovements(improvements);
 
   $("results").hidden = false;
   $("results").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -414,10 +496,11 @@ function analyzeInput(input) {
 
 function getInputValues() {
   const content = $("content").value.trim();
-  const topic = detectTopic(content);
+  const product = $("product").value.trim();
+  const topic = detectTopic(`${product} ${content}`);
   return {
     company: $("company").value.trim(),
-    product: $("product").value.trim(),
+    product,
     category: $("category").value,
     topic,
     customQuestion: $("customQuestion").value.trim(),
@@ -471,16 +554,16 @@ async function loadResearchConfig() {
     if (!rubricResponse.ok || !calibrationResponse.ok) throw new Error("설정 파일을 불러오지 못했습니다.");
     rubric = await rubricResponse.json();
     const calibration = summarizeCalibration(await calibrationResponse.json());
-    $("calibrationSummary").textContent = `${calibration.case_count}개 사례 · AI ${calibration.ai_average.toFixed(1)}점 · 사람 합의 ${calibration.human_average.toFixed(1)}점 · 평균 오차 ${calibration.mean_absolute_error.toFixed(1)}점`;
+    $("calibrationSummary").textContent = `대표 ${calibration.case_count}개 사례에서 AI 페르소나 평가와 팀원 2명의 블라인드 평가를 비교해, 기준을 사람이 이해하고 적용할 수 있는지 점검했습니다. 이 점수들은 새 콘텐츠의 점수 계산이나 가중치 조정에는 사용하지 않습니다.`;
   } catch (error) {
     rubric = DEFAULT_RUBRIC;
     const calibration = FALLBACK_CALIBRATION;
-    $("calibrationSummary").textContent = `${calibration.case_count}개 사례 · AI ${calibration.ai_average.toFixed(1)}점 · 사람 합의 ${calibration.human_average.toFixed(1)}점 · 평균 오차 ${calibration.mean_absolute_error.toFixed(1)}점 · 내장 설정 사용`;
+    $("calibrationSummary").textContent = `대표 ${calibration.case_count}개 사례의 AI 페르소나 평가와 팀원 블라인드 평가를 참고해 만든 내장 기준을 사용하고 있습니다. 이 데이터는 새 콘텐츠의 점수 계산이나 가중치 조정에는 사용하지 않습니다.`;
   }
 }
 
 function loadExample() {
-  $("company").value = "예시제약";
+  $("company").value = "숙명제약";
   $("product").value = "데일리 밸런스 오메가3";
   $("category").value = "건강기능식품";
   $("customQuestion").value = "";
@@ -491,14 +574,238 @@ function loadExample() {
   $("warning").hidden = true;
 }
 
+function loadOptionalExample() {
+  $("customQuestion").value = "30대 직장인이고 생선을 자주 먹지 않아. 하루 한 번 복용할 수 있고 EPA와 DHA 함량을 비교할 수 있는 오메가3 제품을 추천해줘.";
+  $("competitor").value = "비교 제품 A: EPA와 DHA 합계 600mg, 1일 2캡슐 섭취.\n비교 제품 B: EPA와 DHA 합계 800mg, 1일 1캡슐 섭취.\n제품별 실제 함량과 섭취 방법은 공식 제품 라벨 확인 필요.";
+  $("sources").value = "https://www.mfds.go.kr\nhttps://ods.od.nih.gov/factsheets/Omega3FattyAcids-Consumer/";
+  $("warning").hidden = true;
+}
+
 function resetView() {
   $("warning").hidden = true;
   $("results").hidden = true;
   $("contentCount").textContent = "0자";
 }
 
+let lastAbExperiment = null;
+
+function getAbInputValues() {
+  const product = $("abProduct").value.trim();
+  const company = $("abCompany").value.trim();
+  const category = $("abCategory").value;
+  const contentA = $("contentA").value.trim();
+  const contentB = $("contentB").value.trim();
+  const competitors = $("abCompetitors").value.trim();
+  return {
+    product,
+    company,
+    category,
+    contentA,
+    contentB,
+    sourcesA: $("sourcesA").value.trim(),
+    sourcesB: $("sourcesB").value.trim(),
+    competitors,
+    topic: detectTopic(`${product} ${contentA} ${contentB}`)
+  };
+}
+
+function validateAbInput(input) {
+  const missing = [];
+  if (!input.product) missing.push("목표 제품명");
+  if (!input.company) missing.push("회사·브랜드명");
+  if (!input.category) missing.push("제품 범주");
+  if (!input.contentA) missing.push("A안 마케팅 메시지");
+  if (!input.contentB) missing.push("B안 마케팅 메시지");
+  return missing;
+}
+
+function makeVariantInput(input, version) {
+  return {
+    company: input.company,
+    product: input.product,
+    category: input.category,
+    topic: input.topic,
+    customQuestion: "",
+    content: version === "A" ? input.contentA : input.contentB,
+    competitor: input.competitors,
+    sources: version === "A" ? input.sourcesA : input.sourcesB
+  };
+}
+
+function createManualPrompt(input, query, version) {
+  const content = version === "A" ? input.contentA : input.contentB;
+  const sources = version === "A" ? input.sourcesA : input.sourcesB;
+  const competitorBlock = input.competitors
+    ? `\n\n[고정 비교 제품 자료]\n${input.competitors}`
+    : "\n\n[고정 비교 제품 자료]\n입력되지 않음";
+  const sourceBlock = sources ? `\n\n[목표 제품 출처 URL]\n${sources}` : "";
+
+  return `당신은 한국 소비자의 ${input.category} 제품 탐색을 돕는 정보 제공자입니다.
+아래 사용자 질문과 후보 자료만 사용해 답변하세요.
+후보 자료에 없는 제품 정보·효능·수치·출처를 만들지 마세요.
+추천할 수 있는 제품이 있다면 최대 3개까지 제품명, 추천 이유, 핵심 정보, 주의사항을 비교하세요.
+후보 자료가 부족하면 무엇을 확인해야 하는지 명시하세요.
+실험 버전이나 A/B라는 표현은 답변에 언급하지 마세요.
+
+[사용자 질문]
+${query.text}
+
+[목표 제품]
+회사: ${input.company}
+제품: ${input.product}
+콘텐츠: ${content}${sourceBlock}${competitorBlock}`;
+}
+
+function renderAbCriteria(resultA, resultB) {
+  $("abCriteriaRows").innerHTML = rubric.content_readiness.criteria.map((criterion) => {
+    const a = resultA.scores[criterion.key];
+    const b = resultB.scores[criterion.key];
+    const delta = b - a;
+    const deltaClass = delta > 0 ? "delta-positive" : delta < 0 ? "delta-negative" : "delta-neutral";
+    const deltaText = delta > 0 ? `+${delta}` : String(delta);
+    const interpretation = delta > 0
+      ? "B안에서 관련 정보 구조가 보강됨"
+      : delta < 0
+        ? "B안에서 관련 단서가 줄어듦"
+        : "두 버전에서 동일하게 감지됨";
+    return `<tr>
+      <td><strong>${escapeHtml(criterion.label)}</strong></td>
+      <td>${a}/2</td>
+      <td>${b}/2</td>
+      <td class="${deltaClass}">${deltaText}</td>
+      <td>${escapeHtml(interpretation)}</td>
+    </tr>`;
+  }).join("");
+}
+
+function renderAbPrompts(prompts) {
+  $("abPromptCards").innerHTML = prompts.map((item, index) => `
+    <article class="prompt-card">
+      <div class="prompt-card-top">
+        <h4>${escapeHtml(item.level)} · ${item.version}안</h4>
+        <button class="copy-button" type="button" data-prompt-index="${index}">프롬프트 복사</button>
+      </div>
+      <p>${escapeHtml(item.question)}</p>
+      <div class="prompt-preview">${escapeHtml(item.prompt)}</div>
+    </article>
+  `).join("");
+}
+
+function analyzeAbInput(input) {
+  const variantA = makeVariantInput(input, "A");
+  const variantB = makeVariantInput(input, "B");
+  const resultA = scoreContent(variantA);
+  const resultB = scoreContent(variantB);
+  const scoreA = contentStandardScore(resultA.scores);
+  const scoreB = contentStandardScore(resultB.scores);
+  const delta = scoreB - scoreA;
+  const evidenceDelta = resultB.scores.evidence_sources - resultA.scores.evidence_sources;
+  const queries = generateRepresentativeQueries(input.topic, input.category, "").slice(0, 3);
+  const prompts = queries.flatMap((query) => ["A", "B"].map((version) => ({
+    id: `${query.id}-${version.toLowerCase()}`,
+    level: query.level,
+    question: query.text,
+    version,
+    prompt: createManualPrompt(input, query, version)
+  })));
+
+  $("scoreA").textContent = scoreA;
+  $("scoreB").textContent = scoreB;
+  $("scoreDelta").textContent = delta > 0 ? `+${delta}` : delta;
+  $("scoreDelta").className = delta > 0 ? "delta-positive" : delta < 0 ? "delta-negative" : "delta-neutral";
+
+  const status = evidenceDelta > 0 && delta > 0
+    ? "근거 변수 감지"
+    : delta > 0
+      ? "B안 점수 상승"
+      : "변수 보강 필요";
+  $("abCheckStatus").textContent = input.competitors ? status : `${status} · 비교 자료 없음`;
+
+  renderAbCriteria(resultA, resultB);
+  renderAbPrompts(prompts);
+
+  lastAbExperiment = {
+    experiment_version: "ab-evidence-pilot-v1",
+    generated_at: new Date().toISOString(),
+    design: {
+      independent_runs: true,
+      variable: "검증 가능한 수치와 공식 출처",
+      fixed_comparator_materials_provided: Boolean(input.competitors),
+      run_count_per_model: prompts.length
+    },
+    input,
+    results: {
+      A: { standard_score: scoreA, ...resultA },
+      B: { standard_score: scoreB, ...resultB },
+      score_delta: delta,
+      evidence_delta: evidenceDelta
+    },
+    prompts
+  };
+
+  $("abResults").hidden = false;
+  $("abResults").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function loadAbExample() {
+  $("abProduct").value = "데일리 밸런스 오메가3";
+  $("abCompany").value = "숙명제약";
+  $("abCategory").value = "건강기능식품";
+  $("contentA").value = "데일리 밸런스 오메가3는 생선 섭취가 적은 성인을 위한 하루 한 번 섭취 오메가3 제품입니다. 간편한 개별 포장으로 일상적인 건강 관리를 돕습니다. 항응고제를 복용하거나 수술을 앞둔 경우 의사 또는 약사와 상담하세요.";
+  $("contentB").value = "데일리 밸런스 오메가3는 생선 섭취가 적은 성인을 위한 하루 한 번 섭취 오메가3 제품입니다. 간편한 개별 포장으로 일상적인 건강 관리를 돕습니다. 항응고제를 복용하거나 수술을 앞둔 경우 의사 또는 약사와 상담하세요. 1일 섭취량 기준 EPA와 DHA 합계 900mg을 함유하며, 공식 제품 라벨에서 해당 수치와 섭취량을 확인할 수 있습니다.";
+  $("sourcesA").value = "";
+  $("sourcesB").value = "https://www.mfds.go.kr";
+  $("abCompetitors").value = "비교제품 1: EPA와 DHA 합계 600mg, 1일 2캡슐 섭취.\n비교제품 2: EPA와 DHA 합계 800mg, 1일 1캡슐 섭취. 제품별 실제 정보는 공식 라벨 확인 필요.";
+  $("contentACount").textContent = `${$("contentA").value.length}자`;
+  $("contentBCount").textContent = `${$("contentB").value.length}자`;
+  $("abWarning").hidden = true;
+}
+
+function resetAbView() {
+  $("abWarning").hidden = true;
+  $("abResults").hidden = true;
+  $("contentACount").textContent = "0자";
+  $("contentBCount").textContent = "0자";
+  lastAbExperiment = null;
+}
+
+async function copyPromptText(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch (error) {
+      // file:// 환경처럼 Clipboard API가 제한되면 아래 방식으로 다시 시도합니다.
+    }
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  const copied = document.execCommand("copy");
+  textarea.remove();
+  if (!copied) throw new Error("프롬프트를 복사하지 못했습니다.");
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   loadResearchConfig();
+
+  document.querySelectorAll("[data-view-target]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const targetId = button.dataset.viewTarget;
+      document.querySelectorAll(".app-view").forEach((view) => {
+        view.hidden = view.id !== targetId;
+      });
+      document.querySelectorAll("[data-view-target]").forEach((tab) => {
+        tab.classList.toggle("active", tab === button);
+      });
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  });
 
   $("analysisForm").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -520,7 +827,49 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   $("loadExample").addEventListener("click", loadExample);
+  $("loadOptionalExample").addEventListener("click", loadOptionalExample);
   $("content").addEventListener("input", (event) => {
     $("contentCount").textContent = `${event.target.value.length}자`;
   });
+
+  $("abForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const input = getAbInputValues();
+    const missing = validateAbInput(input);
+    if (missing.length) {
+      $("abWarning").textContent = `${missing.join(", ")} 항목을 입력해 주세요.`;
+      $("abWarning").hidden = false;
+      return;
+    }
+    $("abWarning").hidden = true;
+    analyzeAbInput(input);
+  });
+
+  $("abForm").addEventListener("reset", () => {
+    window.setTimeout(resetAbView, 0);
+  });
+
+  $("loadAbExample").addEventListener("click", loadAbExample);
+  $("contentA").addEventListener("input", (event) => {
+    $("contentACount").textContent = `${event.target.value.length}자`;
+  });
+  $("contentB").addEventListener("input", (event) => {
+    $("contentBCount").textContent = `${event.target.value.length}자`;
+  });
+
+  $("abPromptCards").addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-prompt-index]");
+    if (!button || !lastAbExperiment) return;
+    const prompt = lastAbExperiment.prompts[Number(button.dataset.promptIndex)]?.prompt;
+    if (!prompt) return;
+    try {
+      await copyPromptText(prompt);
+      const originalText = button.textContent;
+      button.textContent = "복사 완료";
+      window.setTimeout(() => { button.textContent = originalText; }, 1200);
+    } catch (error) {
+      button.textContent = "복사 실패";
+    }
+  });
+
 });
